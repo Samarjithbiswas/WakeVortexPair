@@ -1,5 +1,5 @@
 // ALTERED SOURCE VERSION. This file belongs to FluidX3D (commit 9f3a995, 7 Sep 2026) by Dr. Moritz Lehmann (https://github.com/ProjectPhysX/FluidX3D)
-// and was changed by Samarjith Biswas in November 2026. It is not the original software. Change: a new setup, the vortex pair.
+// and was changed by Samarjith Biswas in November and December 2026. It is not the original software. Change: a new setup, the vortex pair.
 // Licence: see LICENSE.md.
 #include "setup.hpp"
 #include <complex>
@@ -24,10 +24,34 @@ static void write_header(std::ofstream& out, const string& text) { char h[256] =
 typedef std::complex<double> cd;
 static const double PI_D = 3.14159265358979323846;
 
+
+// Restart file = rho and u of every cell (float32), written at the end of a block and every state_every steps; the restart starts from the local
+// equilibrium of that field, so only the small non-equilibrium part is lost. Two files are kept in turn.
+static void st_write(const string& p, LBM& lbm, const ulong now, const ulong extra) {
+	lbm.rho.read_from_device(); lbm.u.read_from_device();
+	const ulong N = lbm.get_N(); std::ofstream o(p+".part", std::ios::out|std::ios::binary); ulong h[4] = { 0x36455441545334ull, now, N, extra }; o.write((const char*)h, sizeof(h));
+	vector<float> b(1u<<20); for(int k=0; k<4; k++) for(ulong i=0ull; i<N; i+=b.size()) { const ulong m = min((ulong)b.size(), N-i); for(ulong j=0ull; j<m; j++) b[j] = k==0 ? lbm.rho[i+j] : k==1 ? lbm.u.x[i+j] : k==2 ? lbm.u.y[i+j] : lbm.u.z[i+j]; o.write((const char*)b.data(), (std::streamsize)(m*sizeof(float))); }
+	const bool ok = o.good(); o.close(); if(ok) { std::remove(p.c_str()); std::rename((p+".part").c_str(), p.c_str()); print_info("STATE "+p+" step "+to_string(now)); } else print_info("FAIL: state not written");
+}
+static bool st_head(const string& p, const ulong N, ulong& now, ulong& extra) { std::ifstream f(p, std::ios::in|std::ios::binary); ulong h[4] = {0}; f.read((char*)h, sizeof(h)); if(!f.good()||h[0]!=0x36455441545334ull||h[2]!=N) return false; now = h[1]; extra = h[3]; return true; }
+static void st_read(const string& p, LBM& lbm) {
+	const ulong N = lbm.get_N(); std::ifstream f(p, std::ios::in|std::ios::binary); f.seekg(32); vector<float> b(1u<<20);
+	for(int k=0; k<4; k++) for(ulong i=0ull; i<N; i+=b.size()) { const ulong m = min((ulong)b.size(), N-i); f.read((char*)b.data(), (std::streamsize)(m*sizeof(float))); for(ulong j=0ull; j<m; j++) { if(k==0) lbm.rho[i+j] = b[j]; else if(k==1) lbm.u.x[i+j] = b[j]; else if(k==2) lbm.u.y[i+j] = b[j]; else lbm.u.z[i+j] = b[j]; } }
+	if(!f.good()) { print_info("FAIL: restart file too short"); exit(6); }
+}
+static string st_latest(const string& dir, const ulong N, ulong& now, ulong& extra) { string best = ""; now = 0ull; for(int k=0; k<2; k++) { const string p = dir+"state_"+to_string((uint)k)+".bin"; ulong t = 0ull, e = 0ull; if(st_head(p, N, t, e)&&t>now) { now = t; extra = e; best = p; } } return best; }
+static void vel_write(const string& path, LBM& lbm, const uint* r, const ulong now) { // int16, u*2e5, three components, x fastest; the caller has read u from the device
+	const uint Nx = lbm.get_Nx(), Ny = lbm.get_Ny(); const ulong M = (ulong)(r[1]-r[0])*(ulong)(r[3]-r[2])*(ulong)(r[5]-r[4]); vector<short> b(3ull*M); const ulong wx = r[1]-r[0], wy = r[3]-r[2];
+	parallel_for(r[5]-r[4], [&](uint kz) { for(uint y=r[2]; y<r[3]; y++) for(uint x=r[0]; x<r[1]; x++) { const ulong n = (ulong)x+((ulong)y+(ulong)(kz+r[4])*(ulong)Ny)*(ulong)Nx, m = (ulong)(x-r[0])+((ulong)(y-r[2])+(ulong)kz*wy)*wx;
+		b[m] = (short)clamp((int)lrintf(lbm.u.x[n]*2E5f), -32767, 32767); b[M+m] = (short)clamp((int)lrintf(lbm.u.y[n]*2E5f), -32767, 32767); b[2ull*M+m] = (short)clamp((int)lrintf(lbm.u.z[n]*2E5f), -32767, 32767); } });
+	create_folder(path); std::ofstream o(path+".part", std::ios::out|std::ios::binary); char h[128] = {0}; snprintf(h, sizeof(h), "VEL1 %u %u %u %u %u %u %llu\n", r[0], r[1], r[2], r[3], r[4], r[5], (unsigned long long)now); o.write(h, 128); o.write((const char*)b.data(), (std::streamsize)(3ull*M*sizeof(short))); o.close(); std::remove(path.c_str()); std::rename((path+".part").c_str(), path.c_str());
+}
+
 void main_setup() { // required in defines.hpp: FP16C, SUBGRID
 	const auto t_start = std::chrono::steady_clock::now();
 	float b0 = 50.0f, a_b = 0.1f, V = 0.01f, re_gamma = 20000.0f, lx_b = 8.6f, ly_b = 6.0f, lz_b = 8.0f;
 	float amp = 0.01f, theta_deg = 48.0f, t_end = 9.0f, track_every = 50.0f, snap_every = 250.0f, snap_from = 0.0f, max_seconds = 0.0f;
+	float vel_every = 100.0f, state_every = 5000.0f, block_seconds = 780.0f; uint vb[6] = {0u,0u,0u,0u,0u,0u};
 	string out_dir = get_exe_path()+"out/";
 	{
 #pragma warning(suppress: 4996)
@@ -53,6 +77,10 @@ void main_setup() { // required in defines.hpp: FP16C, SUBGRID
 			if(kv[0]=="snap_every") snap_every = to_float(kv[1]);
 			if(kv[0]=="snap_from") snap_from = to_float(kv[1]);
 			if(kv[0]=="max_seconds") max_seconds = to_float(kv[1]);
+			if(kv[0]=="vel_every") vel_every = to_float(kv[1]);
+			if(kv[0]=="state_every") state_every = to_float(kv[1]);
+			if(kv[0]=="block_seconds") block_seconds = to_float(kv[1]);
+			if(kv[0]=="vel_box") { const vector<string> r = split_regex(kv[1], "\\s*\\|\\s*"); if(r.size()==6u) for(int i=0; i<6; i++) vb[i] = to_uint(r[i]); }
 			if(kv[0]=="out_dir") out_dir = kv[1];
 		}
 	}
@@ -106,6 +134,7 @@ void main_setup() { // required in defines.hpp: FP16C, SUBGRID
 		lbm.u.y[n] = (float)w.real();
 		lbm.u.z[n] = (float)(-w.imag()+V_row);
 	});
+	ulong t_base = 0ull, ex = 0ull; const string rs = st_latest(out_dir, N, t_base, ex); if(rs!="") { st_read(rs, lbm); print_info("RESTART "+rs+" step "+to_string(t_base)); }
 	double muy = 0.0, muz = 0.0, umax = 0.0;
 	for(ulong n=0ull; n<N; n++) { muy += lbm.u.y[n]; muz += lbm.u.z[n]; umax = fmax(umax, sqrt(sq((double)lbm.u.y[n])+sq((double)lbm.u.z[n]-V_row))); }
 	muy /= (double)N; muz /= (double)N;
@@ -118,17 +147,17 @@ void main_setup() { // required in defines.hpp: FP16C, SUBGRID
 		  << "\ntrack_every " << track_every << "\nsnap_every " << snap_every << "\nsnap_from " << snap_from << "\nq_ref " << q_ref << "\nspeed_ref " << 1.25*vmax
 		  << "\nmean_uy0 " << muy << "\nmean_uz0 " << muz << "\n";
 	}
-	std::ofstream tr(out_dir+"track.bin", std::ios::out|std::ios::binary);
-	write_header(tr, "WKTR1 "+to_string(Nx)+" 8");
+	std::ofstream tr(out_dir+"track.bin", std::ios::binary|(t_base>0ull ? std::ios::app : std::ios::out));
+	if(t_base==0ull) write_header(tr, "WKTR1 "+to_string(Nx)+" 8");
 	vector<float> rec(1u+8u*Nx);
-	const ulong dT_tr = max(1ull, to_ulong(track_every)), dT_sn = max(1ull, to_ulong(snap_every)), T_sn0 = to_ulong(snap_from*(float)T_unit);
+	const ulong dT_tr = max(1ull, to_ulong(track_every)), dT_sn = max(1ull, to_ulong(vel_every)), T_sn0 = 0ull, dT_st = max(1ull, to_ulong(state_every)); uint k_state = rs==out_dir+"state_0.bin" ? 1u : 0u;
 	const ulong sxy = (ulong)Nx*(ulong)Ny;
 	lbm.run(0u, T);
 	const auto t_loop = std::chrono::steady_clock::now();
 	double t_io = 0.0; uint k_snap = 0u;
 	while(true) {
-		const ulong now = lbm.get_t();
-		const bool do_tr = now%dT_tr==0ull, do_sn = now>=T_sn0&&(now-T_sn0)%dT_sn==0ull;
+		const ulong now = t_base+lbm.get_t(); const bool first = t_base>0ull&&now==t_base; // the first record after a restart was written by the block before
+		const bool do_tr = !first&&now%dT_tr==0ull, do_sn = !first&&vb[1]>vb[0]&&now%dT_sn==0ull, do_sn_old = false&&now>=T_sn0&&(now-T_sn0)%dT_sn==0ull;
 		if(do_tr||do_sn) {
 			const auto t0 = std::chrono::steady_clock::now();
 			lbm.u.read_from_device();
@@ -166,6 +195,9 @@ void main_setup() { // required in defines.hpp: FP16C, SUBGRID
 				if(bad) { tr.close(); print_info("FAIL: NaN at step "+to_string(now)); return; }
 			}
 			if(do_sn) {
+				char vn[64]; snprintf(vn, sizeof(vn), "vel/u_%06llu.bin", (unsigned long long)now); vel_write(out_dir+vn, lbm, vb, now); k_snap++;
+			}
+			if(false) {
 				vector<uchar> q8(N), s8(N);
 				parallel_for(Nz, [&](uint z) {
 					for(uint y=0u; y<Ny; y++) for(uint x=0u; x<Nx; x++) {
@@ -195,10 +227,14 @@ void main_setup() { // required in defines.hpp: FP16C, SUBGRID
 			t_io += seconds_since(t0);
 		}
 		if(now>=T) break;
+		const bool stop = seconds_since(t_start)>block_seconds;
+		if(!first&&(stop||now%dT_st==0ull)&&now>0ull) { st_write(out_dir+"state_"+to_string(k_state)+".bin", lbm, now, 0ull); k_state = 1u-k_state; }
+		if(stop) { tr.close(); std::ofstream(out_dir+"BLOCK_END") << now << "\n"; print_info("BLOCK_END step "+to_string(now)); return; }
 		if(max_seconds>0.0f&&seconds_since(t_loop)>max_seconds) { tr.close(); print_info("FAIL: wall-clock limit at step "+to_string(now)); return; }
 		ulong next = min(T, (now/dT_tr+1ull)*dT_tr);
 		if(now+1ull>T_sn0) { const ulong ns = now<T_sn0 ? T_sn0 : T_sn0+((now-T_sn0)/dT_sn+1ull)*dT_sn; next = min(next, ns); }
 		else next = min(next, T_sn0);
+		next = min(next, (now/dT_st+1ull)*dT_st);
 		lbm.run(next-now, T);
 	}
 	tr.close();

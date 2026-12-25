@@ -1,0 +1,17 @@
+b0 = 50
+a_b = 0.1
+V = 0.01
+re_gamma = 20000
+lx_b = 8.6
+ly_b = 6
+lz_b = 8
+amp = 0.01
+theta_deg = 48
+max_seconds = 7200
+t_end = 6.5
+track_every = 100
+vel_every = 100
+state_every = 5000
+block_seconds = 1260
+vel_box = 0|430|68|233|85|285
+out_dir = out/whole_pair/

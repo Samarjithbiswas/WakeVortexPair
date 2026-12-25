@@ -12,11 +12,16 @@ results from an altered version are published. Each file is marked as altered.
 
 | File | What I changed |
 |---|---|
-| `src/setup.cpp` | New setup: two counter-rotating vortices in still air, with a small ripple planted in them |
+| `src/setup.cpp` | New setup: two counter-rotating vortices in still air, with a small ripple planted in them. Also saves the air speed and can restart |
 | `src/defines.hpp` | `FP16C`, `EQUILIBRIUM_BOUNDARIES` and `SUBGRID` on; benchmark and graphics off |
 | `src/lbm.cpp` | Choose the graphics card by name with `AN_REQUIRE_DEVICE`, and stop if it is not there |
-| `cases/main_50.txt` | The run in the film: 430 x 300 x 400 = 51.6 million cells |
+| `cases/whole_pair.txt` | The whole life of the pair: 430 x 300 x 400 = 51.6 million cells |
+| `cases/slow_start.txt`, `touch_slow.txt`, `rings.txt` | Parts of the same run saved more often, for slow motion |
 | `cases/check_32.txt` | The same case on a coarser grid: 13.5 million cells |
+
+`vel_every` sets how often the air speed is saved, and `vel_box` which part of the grid. The program
+stops after `block_seconds` and leaves a restart file, `state_0.bin` or `state_1.bin`, in `out_dir`.
+Start it again and it goes on from there. The slow-motion parts were started from such a file.
 
 ## How to run it
 
