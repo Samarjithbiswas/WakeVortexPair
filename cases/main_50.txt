@@ -1,0 +1,15 @@
+b0 = 50
+a_b = 0.1
+V = 0.01
+re_gamma = 20000
+lx_b = 8.6
+ly_b = 6
+lz_b = 8
+amp = 0.01
+theta_deg = 48
+t_end = 9
+track_every = 50
+snap_every = 100
+snap_from = 0
+max_seconds = 7200
+out_dir = out/main_50/
